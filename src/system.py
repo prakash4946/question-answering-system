@@ -15,6 +15,35 @@ import re
 from collections import Counter, defaultdict
 
 _TOKEN = re.compile(r"[A-Za-z0-9]+")
+MAX_K = 1000
+MAX_PASSAGES = 100_000
+MAX_PASSAGE_CHARS = 200_000
+MAX_QUERY_CHARS = 10_000
+
+
+def _validate_k(k: int) -> int:
+    if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= MAX_K:
+        raise ValueError(f"k must be an int in [1, {MAX_K}]")
+    return k
+
+
+def _validate_query(query: str) -> str:
+    if not isinstance(query, str) or len(query) > MAX_QUERY_CHARS:
+        raise ValueError(f"query must be a string of at most {MAX_QUERY_CHARS} chars")
+    return query
+
+
+def _validate_passages(passages: list) -> list:
+    passages = list(passages)
+    if len(passages) > MAX_PASSAGES:
+        raise ValueError(f"too many passages (limit {MAX_PASSAGES})")
+    for passage in passages:
+        if not isinstance(passage, str) or len(passage) > MAX_PASSAGE_CHARS:
+            raise ValueError(
+                f"each passage must be a string of at most {MAX_PASSAGE_CHARS} chars")
+    return passages
+
+
 STOPWORDS = set(
     "a an the is are was were did do does in on at of to for who where "
     "when which what whom whose how many much".split()
@@ -33,11 +62,18 @@ class BM25Index:
     """Okapi BM25 with configurable k1 / b."""
 
     def __init__(self, documents: list[str], k1: float = 1.5, b: float = 0.75):
-        self.k1, self.b = k1, b
-        self.docs = [tokenize(d) for d in documents]
+        if isinstance(k1, bool) or not isinstance(k1, (int, float)) \
+                or not math.isfinite(k1) or not 0.0 < k1 <= 10.0:
+            raise ValueError("k1 must be finite and in (0, 10]")
+        if isinstance(b, bool) or not isinstance(b, (int, float)) \
+                or not math.isfinite(b) or not 0.0 <= b <= 1.0:
+            raise ValueError("b must be finite and in [0, 1]")
+        self.k1, self.b = float(k1), float(b)
+        self.docs = [tokenize(d) for d in _validate_passages(documents)]
         self.n = len(self.docs)
         self.doc_len = [len(d) for d in self.docs]
-        self.avg_len = sum(self.doc_len) / max(self.n, 1)
+        self.avg_len = (sum(self.doc_len) / self.n) if self.n else 1.0
+        self.avg_len = self.avg_len or 1.0
         self.tf = [Counter(d) for d in self.docs]
         df: Counter = Counter()
         for d in self.docs:
@@ -63,6 +99,10 @@ class BM25Index:
         return total
 
     def search(self, query: str, k: int = 5) -> list[tuple[int, float]]:
+        k = _validate_k(k)
+        _validate_query(query)
+        if not self.docs:
+            return []
         terms = content_words(query)
         candidates: set[int] = set()
         for term in terms:
@@ -116,10 +156,17 @@ class SpanReader:
     """Scores typed candidate spans against the question."""
 
     def __init__(self, index: BM25Index, window: int = 60):
+        if isinstance(window, bool) or not isinstance(window, int) \
+                or not 0 <= window <= 10_000:
+            raise ValueError("window must be an int in [0, 10000]")
         self.index = index
         self.window = window
 
     def answer(self, question: str, passage: str) -> tuple[str, float]:
+        _validate_query(question)
+        if not isinstance(passage, str) or len(passage) > MAX_PASSAGE_CHARS:
+            raise ValueError(
+                f"passage must be a string of at most {MAX_PASSAGE_CHARS} chars")
         qtype = question_type(question)
         q_terms = set(content_words(question))
         best_text, best_score = "", -1e18
@@ -145,11 +192,13 @@ class SpanReader:
 
 class QASystem:
     def __init__(self, passages: list[str]):
-        self.passages = passages
-        self.index = BM25Index(passages)
+        self.passages = _validate_passages(passages)
+        self.index = BM25Index(self.passages)
         self.reader = SpanReader(self.index)
 
     def answer(self, question: str, k: int = 5) -> dict:
+        k = _validate_k(k)
+        _validate_query(question)
         hits = self.index.search(question, k=k)
         if not hits:
             return {"answer": "", "passage_id": -1, "retrieved": []}
