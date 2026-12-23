@@ -44,5 +44,39 @@ class TestEndToEnd(unittest.TestCase):
         self.assertAlmostEqual(token_f1("Amara Berg", "Amara"), 2 / 3)
 
 
+
+
+class TestSecurityHardening(unittest.TestCase):
+    def test_k_validation(self):
+        index = BM25Index(["cats sleep", "dogs bark"])
+        system = QASystem(["Cats sleep in Oslo."])
+        for bad in [0, -1, 1001, 1.5, True, "5"]:
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                index.search("cats", k=bad)
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                system.answer("Where do cats sleep?", k=bad)
+
+    def test_bm25_parameter_ranges(self):
+        for kwargs in [dict(k1=0), dict(k1=-1), dict(k1=10.5),
+                       dict(k1=float("inf")), dict(k1=float("nan")),
+                       dict(b=-0.1), dict(b=1.1), dict(b=float("nan"))]:
+            with self.assertRaises(ValueError, msg=str(kwargs)):
+                BM25Index(["cats sleep"], **kwargs)
+        BM25Index(["cats sleep"], k1=10, b=0)   # boundaries OK
+        BM25Index(["cats sleep"], k1=0.1, b=1)
+
+    def test_corpus_and_query_caps(self):
+        with self.assertRaises(ValueError):
+            BM25Index(["x" * 200_001])
+        with self.assertRaises(ValueError):
+            QASystem(["ok passage", 123])
+        index = BM25Index(["cats sleep"])
+        with self.assertRaises(ValueError):
+            index.search("x" * 10_001)
+        # Empty corpus stays clean, not a crash.
+        self.assertEqual(BM25Index([]).search("cats"), [])
+        self.assertEqual(QASystem([]).answer("Who?")["answer"], "")
+
+
 if __name__ == "__main__":
     unittest.main()
